@@ -118,6 +118,8 @@ export async function openWindow(bytes, width, height, reduced) {
   if (typeof e.__wasm_call_ctors === 'function') callExport(() => e.__wasm_call_ctors())
   const handle = callExport(() => e.open_surface(width, height, reduced ? 1 : 0))
   if (!handle) throw Error('Failed to open window')
+  // Expose the wasm sound bridge for audio.js (preview frame adds take_sound).
+  if (typeof e.take_sound === 'function') globalThis.__bloodAudio = { e, handle }
 
   let headerPtr
   try {
