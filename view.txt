@@ -1,0 +1,458 @@
+// Angry Blood: tiny slingshot physics game for the Blood browser preview host.
+namespace preview
+
+pub const W: f32 = 900.0
+pub const H: f32 = 520.0
+pub const GROUND_Y: f32 = 480.0
+pub const ANCHOR_X: f32 = 150.0
+pub const ANCHOR_Y: f32 = 360.0
+pub const MAX_PULL: f32 = 90.0
+pub const BIRD_R: f32 = 14.0
+pub const GRAVITY: f32 = 1400.0
+pub const DT: f32 = 0.016
+
+@derive(Copy, Eq)
+enum Phase { Aiming, Flying, Won, Lost }
+
+@derive(Copy)
+struct Pig {
+    x: f32
+    y: f32
+    r: f32
+    alive: bool = true
+}
+
+@derive(Copy)
+struct Block {
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    alive: bool = true
+}
+
+@derive(Copy)
+enum Msg {
+    Tick
+    Down { x: f32, y: f32 }
+    Move { x: f32, y: f32 }
+    Up
+    Restart
+}
+
+struct Model {
+    phase: Phase = .Aiming
+    score: i64 = 0
+    birds_left: u64 = 3
+    bird_x: f32 = ANCHOR_X
+    bird_y: f32 = ANCHOR_Y
+    bird_vx: f32 = 0.0
+    bird_vy: f32 = 0.0
+    drag_x: f32 = ANCHOR_X
+    drag_y: f32 = ANCHOR_Y
+    dragging: bool = false
+    pigs: Vec<Pig> = []
+    blocks: Vec<Block> = []
+}
+
+fn setup(mut s: Model) {
+    s.pigs.push(Pig { x: 610.0, y: 442.0, r: 18.0 })
+    s.pigs.push(Pig { x: 610.0, y: 232.0, r: 15.0 })
+    s.pigs.push(Pig { x: 770.0, y: 458.0, r: 18.0 })
+    s.blocks.push(Block { x: 543.0, y: 380.0, w: 18.0, h: 100.0 })
+    s.blocks.push(Block { x: 677.0, y: 380.0, w: 18.0, h: 100.0 })
+    s.blocks.push(Block { x: 610.0, y: 330.0, w: 170.0, h: 18.0 })
+    s.blocks.push(Block { x: 577.0, y: 290.0, w: 18.0, h: 62.0 })
+    s.blocks.push(Block { x: 643.0, y: 290.0, w: 18.0, h: 62.0 })
+    s.blocks.push(Block { x: 610.0, y: 250.0, w: 110.0, h: 18.0 })
+}
+
+fn reset(mut s: Model) {
+    s.phase = .Aiming
+    s.score = 0
+    s.birds_left = 3
+    s.bird_x = ANCHOR_X
+    s.bird_y = ANCHOR_Y
+    s.bird_vx = 0.0
+    s.bird_vy = 0.0
+    s.drag_x = ANCHOR_X
+    s.drag_y = ANCHOR_Y
+    s.dragging = false
+    s.pigs.clear()
+    s.blocks.clear()
+    setup(mut s)
+}
+
+fn absf(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
+
+fn clamp_pull(x: f32, y: f32) -> (f32, f32) {
+    let dx = x - ANCHOR_X
+    let dy = y - ANCHOR_Y
+    let d = std.f32.sqrt(dx * dx + dy * dy)
+    if d <= MAX_PULL || d <= 0.0001 {
+        return (x, y)
+    }
+    let k = MAX_PULL / d
+    (ANCHOR_X + dx * k, ANCHOR_Y + dy * k)
+}
+
+fn pigs_left(s: Model) -> u64 {
+    let n = 0u64
+    for i in 0..s.pigs.len() {
+        if s.pigs[i].alive { n += 1 }
+    }
+    n
+}
+
+fn finish_turn(mut s: Model) {
+    if pigs_left(s) == 0u64 {
+        s.phase = .Won
+    } else if s.birds_left == 0u64 {
+        s.phase = .Lost
+    } else {
+        s.phase = .Aiming
+        s.bird_x = ANCHOR_X
+        s.bird_y = ANCHOR_Y
+        s.bird_vx = 0.0
+        s.bird_vy = 0.0
+    }
+}
+
+fn step(mut s: Model) {
+    if s.phase != .Flying { return }
+    s.bird_vy += GRAVITY * DT
+    s.bird_x += s.bird_vx * DT
+    s.bird_y += s.bird_vy * DT
+
+    // Pigs: circle overlap kills the pig and slows the bird.
+    for i in 0..s.pigs.len() {
+        if !s.pigs[i].alive { continue }
+        let p = s.pigs[i]
+        let dx = s.bird_x - p.x
+        let dy = s.bird_y - p.y
+        let rr = BIRD_R + p.r
+        if dx * dx + dy * dy < rr * rr {
+            s.pigs[i].alive = false
+            s.score += 500
+            s.bird_vx *= 0.55
+            s.bird_vy *= 0.55
+        }
+    }
+    if pigs_left(s) == 0u64 {
+        s.phase = .Won
+        return
+    }
+
+    // Blocks: circle vs AABB; bird breaks the block and bounces off it.
+    for i in 0..s.blocks.len() {
+        if !s.blocks[i].alive { continue }
+        let b = s.blocks[i]
+        let lx = b.x - b.w * 0.5
+        let rx = b.x + b.w * 0.5
+        let ty = b.y - b.h * 0.5
+        let by = b.y + b.h * 0.5
+        let nx = if s.bird_x < lx { lx } else if s.bird_x > rx { rx } else { s.bird_x }
+        let ny = if s.bird_y < ty { ty } else if s.bird_y > by { by } else { s.bird_y }
+        let dx = s.bird_x - nx
+        let dy = s.bird_y - ny
+        if dx * dx + dy * dy < BIRD_R * BIRD_R {
+            s.blocks[i].alive = false
+            s.score += 100
+            let ddx = s.bird_x - b.x
+            let ddy = s.bird_y - b.y
+            let d = std.f32.sqrt(ddx * ddx + ddy * ddy)
+            if d > 0.001 {
+                let ux = ddx / d
+                let uy = ddy / d
+                let dot = s.bird_vx * ux + s.bird_vy * uy
+                s.bird_vx = (s.bird_vx - 1.5 * dot * ux) * 0.6
+                s.bird_vy = (s.bird_vy - 1.5 * dot * uy) * 0.6
+            } else {
+                s.bird_vx = -s.bird_vx * 0.4
+            }
+        }
+    }
+
+    // Ground.
+    if s.bird_y + BIRD_R > GROUND_Y {
+        s.bird_y = GROUND_Y - BIRD_R
+        s.bird_vy = -s.bird_vy * 0.32
+        s.bird_vx *= 0.72
+    }
+    // Walls: bounce once, then stop.
+    if s.bird_x - BIRD_R < 0.0 {
+        s.bird_x = BIRD_R
+        s.bird_vx = -s.bird_vx * 0.4
+    }
+    if s.bird_x + BIRD_R > W {
+        s.bird_x = W - BIRD_R
+        s.bird_vx = -s.bird_vx * 0.4
+    }
+
+    let speed2 = s.bird_vx * s.bird_vx + s.bird_vy * s.bird_vy
+    if speed2 < 900.0 {
+        finish_turn(mut s)
+    }
+}
+
+// ---- drawing helpers ----
+
+fn col(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
+
+fn fill_circle(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color) {
+    let n = 12u64
+    for i in 0..n {
+        let a0 = (i.to_f32() / n.to_f32()) * 6.2831855
+        let a1 = ((i + 1u64).to_f32() / n.to_f32()) * 6.2831855
+        let p0 = ui.canvas.Pt.new(cx + r * std.f32.cos(a0), cy + r * std.f32.sin(a0))
+        let p1 = ui.canvas.Pt.new(cx + r * std.f32.cos(a1), cy + r * std.f32.sin(a1))
+        c.tri_solid(ui.canvas.Pt.new(cx, cy), p0, p1, ink, 0u32)
+    }
+}
+
+fn fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let a = ui.canvas.Pt.new(x, y)
+    let b = ui.canvas.Pt.new(x + w, y)
+    let d = ui.canvas.Pt.new(x + w, y + h)
+    let e = ui.canvas.Pt.new(x, y + h)
+    c.tri_solid(a, b, d, ink, 0u32)
+    c.tri_solid(a, d, e, ink, 0u32)
+}
+
+fn dot(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: r * 2.0, ink, caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 0.1, y), st)
+}
+
+fn ring(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, width: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }
+    c.arc(ui.canvas.Pt.new(cx, cy), r, 0.0, 6.2831855, st)
+}
+
+fn line(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: w, ink, caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), st)
+}
+
+fn paint(s: Model, mut c: ui.canvas.Ctx) {
+    let sky = col(135u8, 190u8, 235u8)
+    let ground = col(124u8, 82u8, 45u8)
+    let grass = col(92u8, 165u8, 55u8)
+    let wood = col(201u8, 138u8, 61u8)
+    let wood_edge = col(135u8, 86u8, 32u8)
+    let pig_col = col(122u8, 201u8, 67u8)
+    let pig_dark = col(79u8, 154u8, 42u8)
+    let bird_col = col(216u8, 58u8, 46u8)
+    let beak_col = col(245u8, 166u8, 35u8)
+    let band = col(107u8, 68u8, 35u8)
+    let white = col(255u8, 255u8, 255u8)
+    let black = col(25u8, 25u8, 25u8)
+
+    // Sky, sun, ground.
+    fill_rect(mut c, 0.0, 0.0, W, H, sky)
+    fill_circle(mut c, 800.0, 80.0, 38.0, col(255u8, 224u8, 130u8))
+    fill_rect(mut c, 0.0, GROUND_Y, W, H - GROUND_Y, ground)
+    fill_rect(mut c, 0.0, GROUND_Y, W, 12.0, grass)
+
+    // Blocks.
+    for i in 0..s.blocks.len() {
+        if !s.blocks[i].alive { continue }
+        let b = s.blocks[i]
+        fill_rect(mut c, b.x - b.w * 0.5, b.y - b.h * 0.5, b.w, b.h, wood)
+        let x0 = b.x - b.w * 0.5
+        let y0 = b.y - b.h * 0.5
+        let x1 = b.x + b.w * 0.5
+        let y1 = b.y + b.h * 0.5
+        line(mut c, x0, y0, x1, y0, 2.0, wood_edge)
+        line(mut c, x0, y1, x1, y1, 2.0, wood_edge)
+        line(mut c, x0, y0, x0, y1, 2.0, wood_edge)
+        line(mut c, x1, y0, x1, y1, 2.0, wood_edge)
+    }
+
+    // Pigs.
+    for i in 0..s.pigs.len() {
+        if !s.pigs[i].alive { continue }
+        let p = s.pigs[i]
+        fill_circle(mut c, p.x, p.y, p.r, pig_col)
+        fill_circle(mut c, p.x, p.y + p.r * 0.25, p.r * 0.45, pig_dark)
+        dot(mut c, p.x - p.r * 0.35, p.y - p.r * 0.25, p.r * 0.14, white)
+        dot(mut c, p.x + p.r * 0.35, p.y - p.r * 0.25, p.r * 0.14, white)
+        dot(mut c, p.x - p.r * 0.33, p.y - p.r * 0.25, p.r * 0.06, black)
+        dot(mut c, p.x + p.r * 0.37, p.y - p.r * 0.25, p.r * 0.06, black)
+    }
+
+    // Slingshot.
+    line(mut c, ANCHOR_X - 6.0, ANCHOR_Y + 6.0, ANCHOR_X - 16.0, GROUND_Y, 9.0, band)
+    line(mut c, ANCHOR_X + 6.0, ANCHOR_Y + 6.0, ANCHOR_X + 16.0, GROUND_Y, 9.0, band)
+
+    // Bird on the sling or in flight.
+    let bx = if s.phase == .Aiming { s.drag_x } else { s.bird_x }
+    let by = if s.phase == .Aiming { s.drag_y } else { s.bird_y }
+    if s.phase == .Aiming || s.phase == .Flying {
+        if s.phase == .Aiming {
+            let ax = ANCHOR_X - 8.0
+            let ay = ANCHOR_Y - 4.0
+            let dx = ANCHOR_X + 8.0
+            let dy = ANCHOR_Y - 4.0
+            line(mut c, ax, ay, bx, by, 4.0, band)
+            line(mut c, dx, dy, bx, by, 4.0, band)
+            // Launch preview dots.
+            if s.dragging {
+                let vx = (ANCHOR_X - s.drag_x) * 5.5
+                let vy = (ANCHOR_Y - s.drag_y) * 5.5
+                for i in 1..9 {
+                    let t = i.to_f32() * 0.075
+                    let px = s.drag_x + vx * t
+                    let py = s.drag_y + vy * t + 0.5 * GRAVITY * t * t
+                    if py < GROUND_Y {
+                        dot(mut c, px, py, 2.0, white)
+                    }
+                }
+            }
+        }
+        fill_circle(mut c, bx, by, BIRD_R, bird_col)
+        line(mut c, bx + BIRD_R * 0.5, by - 2.0, bx + BIRD_R * 1.4, by + 2.0, 5.0, beak_col)
+        dot(mut c, bx + 4.0, by - 5.0, 3.0, white)
+        dot(mut c, bx + 5.0, by - 5.0, 1.5, black)
+    }
+
+    // Result banner.
+    if s.phase == .Won {
+        fill_rect(mut c, 250.0, 150.0, 400.0, 110.0, col(24u8, 24u8, 30u8))
+        line(mut c, 270.0, 250.0, 630.0, 250.0, 3.0, green_line())
+    }
+    if s.phase == .Lost {
+        fill_rect(mut c, 250.0, 150.0, 400.0, 110.0, col(24u8, 24u8, 30u8))
+        line(mut c, 270.0, 250.0, 630.0, 250.0, 3.0, red_line())
+    }
+}
+
+fn green_line() -> ui.Color { col(122u8, 201u8, 67u8) }
+fn red_line() -> ui.Color { col(216u8, 58u8, 46u8) }
+
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Char { ch: 114u32 }, ui.Mods {}, Msg.Restart)
+    let root_st = v.style(ui.Style { bg: .Some(col(135u8, 190u8, 235u8)) })
+    v.col("root", ui.Box { w: .Fixed { pt: W }, h: .Fixed { pt: 560.0 }, style: root_st }, |mut v| {
+        v.row("hud", ui.Box { h: .Fixed { pt: 40.0 }, pad: ui.Insets.xy(12.0, 6.0), gap: 16.0 }, |mut v| {
+            v.text("score", "Score: ${s.score}", ui.StyleId.none())
+            v.text("birds", "Birds: ${s.birds_left}", ui.StyleId.none())
+            if s.phase == .Won { v.text("won", "You win! Press R to restart", ui.StyleId.none()) }
+            if s.phase == .Lost { v.text("lost", "Out of birds. Press R to restart", ui.StyleId.none()) }
+            v.button("restart", "Restart", Msg.Restart)
+        })
+        v.canvas("world", ui.Size { w: W, h: H }, |mut c, _| {
+            paint(s, mut c)
+        })
+        v.on_input(|move e| {
+            match e.kind {
+                .Down { .. } => .Send(.Down { x: e.x, y: e.y })
+                .Move => .Send(.Move { x: e.x, y: e.y })
+                .Up { .. } => .Send(.Up)
+                _ => .Pass
+            }
+        })
+    })
+}
+
+pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if s.pigs.is_empty() && s.phase == .Aiming && !s.dragging {
+        // First frame: populate the level.
+        setup(mut s)
+    }
+    match msg {
+        .Tick => {
+            step(mut s)
+            if s.phase == .Flying {
+                cmds.after(std.time.Duration { ns: 16_000_000i64 }, Msg.Tick)
+            }
+        }
+        .Down { x, y } => {
+            if s.phase == .Aiming {
+                let dx = x - ANCHOR_X
+                let dy = y - ANCHOR_Y
+                if dx * dx + dy * dy <= 130.0 * 130.0 {
+                    let (cx, cy) = clamp_pull(x, y)
+                    s.drag_x = cx
+                    s.drag_y = cy
+                    s.bird_x = cx
+                    s.bird_y = cy
+                    s.dragging = true
+                }
+            }
+        }
+        .Move { x, y } => {
+            if s.dragging {
+                let (cx, cy) = clamp_pull(x, y)
+                s.drag_x = cx
+                s.drag_y = cy
+                s.bird_x = cx
+                s.bird_y = cy
+            }
+        }
+        .Up => {
+            if s.dragging {
+                s.dragging = false
+                let dx = ANCHOR_X - s.drag_x
+                let dy = ANCHOR_Y - s.drag_y
+                if dx * dx + dy * dy > 64.0 {
+                    s.bird_vx = dx * 5.5
+                    s.bird_vy = dy * 5.5
+                    s.bird_x = s.drag_x
+                    s.bird_y = s.drag_y
+                    s.phase = .Flying
+                    s.birds_left -= 1
+                    cmds.after(std.time.Duration { ns: 16_000_000i64 }, Msg.Tick)
+                } else {
+                    s.drag_x = ANCHOR_X
+                    s.drag_y = ANCHOR_Y
+                    s.bird_x = ANCHOR_X
+                    s.bird_y = ANCHOR_Y
+                }
+            }
+        }
+        .Restart => reset(mut s)
+    }
+    cmds
+}
+
+test "launching a bird moves it and gravity pulls it down" {
+    let s = Model {}
+    setup(mut s)
+    s.phase = .Flying
+    s.bird_x = 300.0
+    s.bird_y = 200.0
+    s.bird_vx = 500.0
+    s.bird_vy = -100.0
+    let y0 = s.bird_y
+    step(mut s)
+    assert s.bird_x > 300.0
+    assert s.bird_y < y0
+    assert s.bird_vy > -100.0
+}
+
+test "bird hitting a pig kills it" {
+    let s = Model {}
+    setup(mut s)
+    s.phase = .Flying
+    let p = s.pigs[0]
+    s.bird_x = p.x
+    s.bird_y = p.y
+    s.bird_vx = 100.0
+    s.bird_vy = 0.0
+    step(mut s)
+    assert !s.pigs[0].alive
+}
+
+test "reset restores birds and level" {
+    let s = Model {}
+    setup(mut s)
+    s.score = 900
+    s.birds_left = 0
+    s.pigs[0].alive = false
+    reset(mut s)
+    assert s.score == 0
+    assert s.birds_left == 3
+    assert s.pigs[0].alive
+    assert s.blocks.len() == 6
+}
