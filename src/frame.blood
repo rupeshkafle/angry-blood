@@ -158,21 +158,3 @@ pub fn set_motion(handle: u64, reduce: u32) {
     defer { std.hot.box_put<State>(handle, move s) }
     s.model.reduce_fx = reduce != 0u32
 }
-
-
-@export("debug_state")
-pub fn debug_state(handle: u64) -> u32 {
-    let .Some(st) = std.hot.try_box_take<State>(handle) else { return 0u32 }
-    defer { std.hot.box_put<State>(handle, move st) }
-    let m = st.model
-    let out: u32 = match m.screen { .Title => 0u32, .Playing => 1u32, .Paused => 2u32 }
-    let out2 = out | (match m.phase { .Aiming => 4u32, .Flying => 8u32, .Won => 12u32, .Lost => 16u32 })
-    if m.dragging { out2 |= 32u32 }
-    if m.muted { out2 |= 64u32 }
-    if m.reduce_fx { out2 |= 128u32 }
-    if pigs_left(m) > 0u64 { out2 |= 256u32 }
-    out2 |= (m.last_down << 9u32)
-    out2 |= ((m.birds_debug & 3u64).to_u32() << 12u32)
-    if particles_active(m) { out2 |= 16384u32 }
-    out2
-}
