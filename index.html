@@ -182,10 +182,11 @@
     const fit = document.getElementById('fit')
     const stage = document.querySelector('.stage')
     function fitStage() {
-      const page = document.querySelector('.page')
-      const availableW = Math.max(280, Math.min(window.innerWidth - 20, page.clientWidth || 1020))
-      const chrome = Math.max(96, Math.min(170, window.innerHeight * 0.17))
-      const availableH = Math.max(220, window.innerHeight - chrome)
+      const vw = Math.min(window.innerWidth || 1024, document.documentElement.clientWidth || window.innerWidth || 1024, (visualViewport && visualViewport.width) || 1024)
+      const vh = Math.min(window.innerHeight || 768, document.documentElement.clientHeight || window.innerHeight || 768, (visualViewport && visualViewport.height) || 768)
+      const availableW = Math.max(280, vw - 20)
+      const chrome = Math.max(96, Math.min(170, vh * 0.17))
+      const availableH = Math.max(220, vh - chrome)
       const scale = Math.min(1, availableW / DESIGN_W, availableH / DESIGN_H)
       stage.style.transform = `scale(${scale})`
       fit.style.width = `${Math.round(DESIGN_W * scale)}px`
@@ -193,6 +194,7 @@
     }
     fitStage()
     addEventListener('resize', fitStage, { passive: true })
+    visualViewport?.addEventListener('resize', fitStage, { passive: true })
     addEventListener('orientationchange', () => setTimeout(fitStage, 80))
   </script>
   <script type="module" src="host.js"></script>
